@@ -95,7 +95,12 @@ function renderRows() {
   }
 
   registrationRows.innerHTML = state.registrations
-    .map(item => `
+    .map(item => {
+      const canReview = item.status === "pending";
+      const canCancel = item.status === "approved" || item.status === "waitlisted";
+      const canReset = item.status === "rejected";
+      
+      return `
       <tr>
         <td>
           <strong>${escapeHtml(item.name)}</strong><br />
@@ -110,13 +115,15 @@ function renderRows() {
         <td class="reason-cell">${escapeHtml(item.reason)}</td>
         <td>
           <div class="actions">
-            <button ${item.status !== "pending" ? "disabled" : ""} data-action="approve" data-id="${escapeHtml(item.id)}">通过</button>
-            <button class="reject-btn" ${item.status !== "pending" ? "disabled" : ""} data-action="reject" data-id="${escapeHtml(item.id)}">驳回</button>
-            <button class="reset-btn" ${item.status === "pending" ? "disabled" : ""} data-action="reset" data-id="${escapeHtml(item.id)}">重审</button>
+            <button ${!canReview ? "disabled" : ""} data-action="approve" data-id="${escapeHtml(item.id)}">通过</button>
+            <button class="reject-btn" ${!canReview ? "disabled" : ""} data-action="reject" data-id="${escapeHtml(item.id)}">驳回</button>
+            <button class="reset-btn" ${!canReset ? "disabled" : ""} data-action="reset" data-id="${escapeHtml(item.id)}">重审</button>
+            <button class="cancel-btn" ${!canCancel ? "disabled" : ""} data-action="cancel" data-id="${escapeHtml(item.id)}">撤销</button>
           </div>
         </td>
       </tr>
-    `)
+    `;
+    })
     .join("");
 }
 
@@ -145,15 +152,25 @@ registrationRows.addEventListener("click", async event => {
   const remarkByAction = {
     approve: "名额确认",
     reject: "不符合本期报名条件",
-    reset: "退回重新审批"
+    reset: "退回重新审批",
+    cancel: "管理员撤销"
   };
 
   try {
-    const data = await requestJson(`/api/registrations/${button.dataset.id}/review`, {
-      method: "POST",
+    const action = button.dataset.action;
+    let url = `/api/registrations/${button.dataset.id}/review`;
+    let method = "POST";
+    
+    if (action === "cancel") {
+      url = `/api/registrations/${button.dataset.id}/cancel`;
+      method = "POST";
+    }
+    
+    const data = await requestJson(url, {
+      method: method,
       body: JSON.stringify({
-        action: button.dataset.action,
-        remark: remarkByAction[button.dataset.action]
+        action: action !== "cancel" ? action : undefined,
+        remark: remarkByAction[action]
       })
     });
     setState(data);

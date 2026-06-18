@@ -7,6 +7,7 @@ const PORT = Number(process.env.PORT || 3310);
 const rootDir = path.resolve(__dirname, "..");
 const frontendDir = path.join(rootDir, "frontend");
 const dataPath = path.join(__dirname, "data.json");
+const lockPath = path.join(__dirname, "data.json.lock");
 
 const defaultData = {
   courses: [
@@ -67,6 +68,26 @@ const statusText = {
   waitlisted: "候补"
 };
 
+function acquireLock(maxWait = 5000) {
+  const startTime = Date.now();
+  while (fs.existsSync(lockPath)) {
+    if (Date.now() - startTime > maxWait) {
+      return false;
+    }
+    const waitTime = Math.floor(Math.random() * 50) + 10;
+    const end = Date.now() + waitTime;
+    while (Date.now() < end) { }
+  }
+  fs.writeFileSync(lockPath, String(Date.now()), "utf8");
+  return true;
+}
+
+function releaseLock() {
+  if (fs.existsSync(lockPath)) {
+    fs.unlinkSync(lockPath);
+  }
+}
+
 function ensureDataFile() {
   if (!fs.existsSync(dataPath)) {
     fs.writeFileSync(dataPath, JSON.stringify(defaultData, null, 2), "utf8");
@@ -80,6 +101,25 @@ function readData() {
 
 function writeData(data) {
   fs.writeFileSync(dataPath, JSON.stringify(data, null, 2), "utf8");
+}
+
+function promoteWaitlist(data, courseId) {
+  const waitlisted = data.registrations.filter(item =>
+    item.courseId === courseId && item.status === "waitlisted"
+  );
+  
+  if (waitlisted.length === 0) {
+    return null;
+  }
+  
+  waitlisted.sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)));
+  const candidate = waitlisted[0];
+  candidate.status = "pending";
+  candidate.remark = "名额释放，自动晋升待审批";
+  candidate.reviewedAt = new Date().toISOString();
+  candidate.promotedAt = candidate.reviewedAt;
+  
+  return candidate;
 }
 
 function sendJson(res, statusCode, payload) {
@@ -228,6 +268,32 @@ function reviewRegistration(data, id, payload) {
   return { registration };
 }
 
+function cancelRegistration(data, id) {
+  const registration = data.registrations.find(item => item.id === id);
+  if (!registration) {
+    return { error: "报名记录不存在", statusCode: 404 };
+  }
+  
+  if (registration.status !== "approved" && registration.status !== "waitlisted") {
+    return { error: "只有已通过或候补状态的记录可以撤销", statusCode: 409 };
+  }
+  
+  const courseId = registration.courseId;
+  const previousStatus = registration.status;
+  registration.status = "rejected";
+  registration.remark = "管理员撤销";
+  registration.reviewedAt = new Date().toISOString();
+  registration.canceledAt = registration.reviewedAt;
+  
+  let promoted = null;
+  if (previousStatus === "approved") {
+    promoted = promoteWaitlist(data, courseId);
+  }
+  
+  writeData(data);
+  return { registration, promoted };
+}
+
 function serveStatic(req, res) {
   const requestPath = decodeURIComponent(new URL(req.url, `http://${req.headers.host}`).pathname);
   const relativePath = requestPath === "/" ? "index.html" : requestPath.slice(1);
@@ -253,33 +319,71 @@ function serveStatic(req, res) {
 
 async function handleApi(req, res) {
   const url = new URL(req.url, `http://${req.headers.host}`);
-  const data = readData();
 
   if (req.method === "GET" && url.pathname === "/api/overview") {
+    const data = readData();
     sendJson(res, 200, decorate(data));
     return;
   }
 
   if (req.method === "POST" && url.pathname === "/api/registrations") {
-    const payload = await readRequestBody(req);
-    const result = createRegistration(data, payload);
-    if (result.error) {
-      sendJson(res, 400, { error: result.error });
+    if (!acquireLock()) {
+      sendJson(res, 503, { error: "系统繁忙，请稍后重试" });
       return;
     }
-    sendJson(res, 201, decorate(data));
+    try {
+      const payload = await readRequestBody(req);
+      const data = readData();
+      const result = createRegistration(data, payload);
+      if (result.error) {
+        sendJson(res, 400, { error: result.error });
+        return;
+      }
+      sendJson(res, 201, decorate(data));
+    } finally {
+      releaseLock();
+    }
     return;
   }
 
   const reviewMatch = url.pathname.match(/^\/api\/registrations\/([^/]+)\/review$/);
   if (req.method === "POST" && reviewMatch) {
-    const payload = await readRequestBody(req);
-    const result = reviewRegistration(data, reviewMatch[1], payload);
-    if (result.error) {
-      sendJson(res, result.statusCode || 400, { error: result.error });
+    if (!acquireLock()) {
+      sendJson(res, 503, { error: "系统繁忙，请稍后重试" });
       return;
     }
-    sendJson(res, 200, decorate(data));
+    try {
+      const payload = await readRequestBody(req);
+      const data = readData();
+      const result = reviewRegistration(data, reviewMatch[1], payload);
+      if (result.error) {
+        sendJson(res, result.statusCode || 400, { error: result.error });
+        return;
+      }
+      sendJson(res, 200, decorate(data));
+    } finally {
+      releaseLock();
+    }
+    return;
+  }
+
+  const cancelMatch = url.pathname.match(/^\/api\/registrations\/([^/]+)\/cancel$/);
+  if (req.method === "POST" && cancelMatch) {
+    if (!acquireLock()) {
+      sendJson(res, 503, { error: "系统繁忙，请稍后重试" });
+      return;
+    }
+    try {
+      const data = readData();
+      const result = cancelRegistration(data, cancelMatch[1]);
+      if (result.error) {
+        sendJson(res, result.statusCode || 400, { error: result.error });
+        return;
+      }
+      sendJson(res, 200, decorate(data));
+    } finally {
+      releaseLock();
+    }
     return;
   }
 
