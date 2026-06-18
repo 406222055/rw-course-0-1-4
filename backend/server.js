@@ -239,33 +239,54 @@ function createRegistration(data, payload) {
 function reviewRegistration(data, id, payload) {
   const registration = data.registrations.find(item => item.id === id);
   if (!registration) return { error: "报名记录不存在", statusCode: 404 };
-  if (registration.status !== "pending" && payload.action !== "reset") {
-    return { error: "只有待审批记录可以继续审批", statusCode: 409 };
-  }
-
-  if (payload.action === "approve") {
-    const course = data.courses.find(item => item.id === registration.courseId);
-    if (!course) return { error: "课程不存在", statusCode: 404 };
-    if (approvedCount(data, course.id) >= course.capacity) {
-      registration.status = "waitlisted";
-      registration.remark = String(payload.remark || "名额已满，自动进入候补").trim();
+  
+  let promoted = null;
+  
+  if (registration.status === "pending") {
+    if (payload.action === "approve") {
+      const course = data.courses.find(item => item.id === registration.courseId);
+      if (!course) return { error: "课程不存在", statusCode: 404 };
+      if (approvedCount(data, course.id) >= course.capacity) {
+        registration.status = "waitlisted";
+        registration.remark = String(payload.remark || "名额已满，自动进入候补").trim();
+      } else {
+        registration.status = "approved";
+        registration.remark = String(payload.remark || "审批通过").trim();
+      }
+    } else if (payload.action === "reject") {
+      registration.status = "rejected";
+      registration.remark = String(payload.remark || "审批驳回").trim();
+    } else if (payload.action === "reset") {
+      return { error: "待审批记录不需要重审", statusCode: 400 };
     } else {
-      registration.status = "approved";
-      registration.remark = String(payload.remark || "审批通过").trim();
+      return { error: "审批动作无效", statusCode: 400 };
     }
-  } else if (payload.action === "reject") {
-    registration.status = "rejected";
-    registration.remark = String(payload.remark || "审批驳回").trim();
-  } else if (payload.action === "reset") {
-    registration.status = "pending";
-    registration.remark = String(payload.remark || "退回重新审批").trim();
+  } else if (registration.status === "approved") {
+    if (payload.action === "reject") {
+      const courseId = registration.courseId;
+      registration.status = "rejected";
+      registration.remark = String(payload.remark || "审批驳回").trim();
+      promoted = promoteWaitlist(data, courseId);
+    } else if (payload.action === "reset") {
+      registration.status = "pending";
+      registration.remark = String(payload.remark || "退回重新审批").trim();
+    } else {
+      return { error: "已通过记录只能执行驳回或重审", statusCode: 400 };
+    }
+  } else if (registration.status === "rejected") {
+    if (payload.action === "reset") {
+      registration.status = "pending";
+      registration.remark = String(payload.remark || "退回重新审批").trim();
+    } else {
+      return { error: "已驳回记录只能执行重审", statusCode: 400 };
+    }
   } else {
-    return { error: "审批动作无效", statusCode: 400 };
+    return { error: "记录状态不允许此操作", statusCode: 400 };
   }
 
   registration.reviewedAt = new Date().toISOString();
   writeData(data);
-  return { registration };
+  return { registration, promoted };
 }
 
 function cancelRegistration(data, id) {
@@ -292,6 +313,24 @@ function cancelRegistration(data, id) {
   
   writeData(data);
   return { registration, promoted };
+}
+
+function queryByPhone(data, phone) {
+  const registrations = data.registrations
+    .filter(item => item.phone === String(phone).trim())
+    .map(item => {
+      const course = data.courses.find(c => c.id === item.courseId);
+      return {
+        ...item,
+        courseTitle: course?.title || "未知课程",
+        courseDate: course?.date || "",
+        statusText: statusText[item.status] || item.status,
+        canPromote: item.status === "pending" && item.remark?.includes("自动晋升")
+      };
+    })
+    .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+  
+  return { registrations };
 }
 
 function serveStatic(req, res) {
@@ -323,6 +362,19 @@ async function handleApi(req, res) {
   if (req.method === "GET" && url.pathname === "/api/overview") {
     const data = readData();
     sendJson(res, 200, decorate(data));
+    return;
+  }
+
+  const queryMatch = url.pathname.match(/^\/api\/query$/);
+  if (req.method === "GET" && queryMatch) {
+    const phone = url.searchParams.get("phone");
+    if (!phone) {
+      sendJson(res, 400, { error: "请提供联系方式参数" });
+      return;
+    }
+    const data = readData();
+    const result = queryByPhone(data, phone);
+    sendJson(res, 200, result);
     return;
   }
 

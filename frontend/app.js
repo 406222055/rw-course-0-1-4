@@ -99,7 +99,8 @@ function renderRows() {
       const canReview = item.status === "pending";
       const canCancel = item.status === "approved" || item.status === "waitlisted";
       const canReset = item.status === "rejected";
-      
+      const canReject = item.status === "pending" || item.status === "approved";
+
       return `
       <tr>
         <td>
@@ -116,7 +117,7 @@ function renderRows() {
         <td>
           <div class="actions">
             <button ${!canReview ? "disabled" : ""} data-action="approve" data-id="${escapeHtml(item.id)}">通过</button>
-            <button class="reject-btn" ${!canReview ? "disabled" : ""} data-action="reject" data-id="${escapeHtml(item.id)}">驳回</button>
+            <button class="reject-btn" ${!canReject ? "disabled" : ""} data-action="reject" data-id="${escapeHtml(item.id)}">驳回</button>
             <button class="reset-btn" ${!canReset ? "disabled" : ""} data-action="reset" data-id="${escapeHtml(item.id)}">重审</button>
             <button class="cancel-btn" ${!canCancel ? "disabled" : ""} data-action="cancel" data-id="${escapeHtml(item.id)}">撤销</button>
           </div>
@@ -160,12 +161,12 @@ registrationRows.addEventListener("click", async event => {
     const action = button.dataset.action;
     let url = `/api/registrations/${button.dataset.id}/review`;
     let method = "POST";
-    
+
     if (action === "cancel") {
       url = `/api/registrations/${button.dataset.id}/cancel`;
       method = "POST";
     }
-    
+
     const data = await requestJson(url, {
       method: method,
       body: JSON.stringify({
@@ -174,6 +175,14 @@ registrationRows.addEventListener("click", async event => {
       })
     });
     setState(data);
+
+    const successMessage = {
+      approve: "操作成功",
+      reject: "驳回成功，名额已释放",
+      reset: "重审成功，记录已退回待审批",
+      cancel: "撤销成功，名额已释放"
+    };
+    formMessage.textContent = successMessage[action] || "操作成功";
   } catch (error) {
     formMessage.textContent = error.message;
   }
@@ -191,4 +200,55 @@ function escapeHtml(value) {
 loadOverview().catch(error => {
   formMessage.textContent = error.message;
   lastUpdated.textContent = "加载失败";
+});
+
+const queryPhone = document.querySelector("#queryPhone");
+const queryBtn = document.querySelector("#queryBtn");
+const queryResult = document.querySelector("#queryResult");
+
+queryBtn.addEventListener("click", async () => {
+  const phone = queryPhone.value.trim();
+  if (!phone) {
+    queryResult.innerHTML = '<p class="error">请输入联系方式</p>';
+    return;
+  }
+
+  try {
+    const data = await requestJson(`/api/query?phone=${encodeURIComponent(phone)}`);
+    if (!data.registrations || data.registrations.length === 0) {
+      queryResult.innerHTML = '<p class="info">未找到该联系方式的报名记录</p>';
+      return;
+    }
+
+    queryResult.innerHTML = data.registrations.map(reg => {
+      const statusClass = reg.status;
+      const isPromoted = reg.canPromote ? '<span class="promotion-badge">✨ 刚晋升</span>' : '';
+      return `
+        <div class="query-card">
+          <div class="query-header">
+            <strong>${escapeHtml(reg.name)}</strong>
+            <span class="tag ${statusClass}">${escapeHtml(reg.statusText)}</span>
+            ${isPromoted}
+          </div>
+          <div class="query-body">
+            <p><strong>课程：</strong>${escapeHtml(reg.courseTitle)} (${escapeHtml(reg.courseDate)})</p>
+            <p><strong>部门：</strong>${escapeHtml(reg.department)}</p>
+            <p><strong>报名原因：</strong>${escapeHtml(reg.reason)}</p>
+            ${reg.remark ? `<p><strong>备注：</strong>${escapeHtml(reg.remark)}</p>` : ''}
+            <p><strong>报名时间：</strong>${new Date(reg.createdAt).toLocaleString("zh-CN")}</p>
+            ${reg.reviewedAt ? `<p><strong>处理时间：</strong>${new Date(reg.reviewedAt).toLocaleString("zh-CN")}</p>` : ''}
+            ${reg.promotedAt ? `<p><strong>晋升时间：</strong>${new Date(reg.promotedAt).toLocaleString("zh-CN")}</p>` : ''}
+          </div>
+        </div>
+      `;
+    }).join("");
+  } catch (error) {
+    queryResult.innerHTML = `<p class="error">查询失败：${escapeHtml(error.message)}</p>`;
+  }
+});
+
+queryPhone.addEventListener("keypress", (e) => {
+  if (e.key === "Enter") {
+    queryBtn.click();
+  }
 });
